@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { AnimationMixer, Quaternion, Vector3 } from "three";
+import { AnimationMixer, Vector3 } from "three";
 import { load3DS } from "../src/load3ds.js";
 
 const file = new URL("../public/models/test_lizard_01.3ds", import.meta.url);
@@ -11,15 +11,12 @@ function load() {
   return load3DS(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 }
 
-test("uses the 3DS biped clip and the skin mesh", () => {
+test("uses the 3DS biped and the skin mesh", () => {
   const loaded = load();
   assert.equal(loaded.meta.sourceFile, "test_lizard_01.3DS");
-  assert.equal(loaded.meta.animationName, "MAXSCENE");
   assert.equal(loaded.meta.skinVertices, 439);
   assert.ok(loaded.meta.deformBones > 40);
-  assert.equal(loaded.clip.name, "MAXSCENE");
-  assert.ok(loaded.clip.tracks.some((track) => track.name === "Bip01.position"));
-  assert.ok(loaded.clip.duration >= 200 / 30 - 0.01);
+  assert.ok(loaded.bones.some((bone) => bone.name === "Bip01 Head"));
 });
 
 test("bind pose puts the head joint on the exported head mesh", () => {
@@ -99,38 +96,6 @@ test("the skin pivot pulls the extremities onto the biped", () => {
     }
     assert.ok(nearest < 8, `${name} is ${nearest.toFixed(1)} from the skin`);
   }
-});
-
-test("the root joint keeps its perch orientation", () => {
-  const loaded = load();
-  const rootBone = loaded.object.getObjectByName("Bip01");
-  const rest = rootBone.quaternion.clone();
-  const mixer = new AnimationMixer(loaded.object);
-  const action = mixer.clipAction(loaded.clip);
-  action.play();
-  for (const frame of [30, 60, 94]) {
-    mixer.setTime(frame / 30);
-    const turn = new Quaternion().copy(rest).invert().multiply(rootBone.quaternion);
-    const angle = (2 * Math.acos(Math.min(1, Math.abs(turn.w))) * 180) / Math.PI;
-    assert.ok(angle < 1, `frame ${frame} root turned ${angle.toFixed(1)}°`);
-  }
-});
-
-test("the clip moves the head", () => {
-  const loaded = load();
-  const head = loaded.object.getObjectByName("Bip01 Head");
-  const before = new Vector3();
-  const after = new Vector3();
-  head.getWorldPosition(before);
-  const mixer = new AnimationMixer(loaded.object);
-  const action = mixer.clipAction(loaded.clip);
-  action.play();
-  mixer.update(35 / 30);
-  loaded.object.updateMatrixWorld(true);
-  head.getWorldPosition(after);
-  assert.ok(before.distanceTo(after) > 20, `moved ${before.distanceTo(after)}`);
-  mixer.setTime(0);
-  loaded.object.updateMatrixWorld(true);
 });
 
 test("the perch pole is textured in a wood colour", () => {
@@ -250,11 +215,12 @@ test("the tongue ripples along its bones and straightens again", () => {
   assert.ok(tongueTip(loaded).distanceTo(straight) < 1e-3, "the tongue is straight again");
 });
 
-test("the tongue follows the jaw through the clip", () => {
+test("the tongue follows the jaw through an action", () => {
   const loaded = load();
   const mixer = new AnimationMixer(loaded.object);
-  mixer.clipAction(loaded.clip).play();
-  mixer.setTime(35 / 30);
+  const { clip, flick } = loaded.actions.find((entry) => entry.name === "Strike up");
+  mixer.clipAction(clip).play();
+  mixer.setTime(flick);
   loaded.object.updateMatrixWorld(true);
   const jaw = new Vector3();
   const root = new Vector3();

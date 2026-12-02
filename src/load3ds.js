@@ -1,5 +1,4 @@
 import {
-  AnimationClip,
   Bone,
   BufferAttribute,
   BufferGeometry,
@@ -9,17 +8,16 @@ import {
   MeshBasicMaterial,
   MeshStandardMaterial,
   Quaternion,
-  QuaternionKeyframeTrack,
   Skeleton,
   SkinnedMesh,
   Vector3,
-  VectorKeyframeTrack,
 } from "three";
+import { FPS, buildActions } from "./actions.js";
 import { addTongue } from "./tongue.js";
 import { woodTexture } from "./wood.js";
 
 // three.js r187 TDSLoader reads meshes only. This file also reads the
-// keyframe chunk (0xB000) so the Character Studio biped can play.
+// keyframe chunk (0xB000) for the Character Studio biped and its rest pose.
 const MAIN = 0x4d4d;
 const EDIT = 0x3d3d;
 const OBJ = 0x4000;
@@ -39,8 +37,6 @@ const PIVOT = 0xb013;
 const POS = 0xb020;
 const ROT = 0xb021;
 const SCL = 0xb022;
-
-const FPS = 30;
 
 const decoder = new TextDecoder("latin1");
 
@@ -457,7 +453,6 @@ export function load3DS(arrayBuffer) {
 
   const usedNames = new Set();
   const bones = [];
-  const tracks = [];
   let skin = null;
 
   function build(node, parent) {
@@ -494,25 +489,6 @@ export function load3DS(arrayBuffer) {
     parent.add(object);
     if (deform) bones.push(object);
 
-    if (src.pos.length > 1) {
-      const times = [];
-      const values = [];
-      src.pos.forEach((key) => {
-        times.push(key.frame / FPS);
-        values.push(key.values[0], key.values[1], key.values[2]);
-      });
-      tracks.push(new VectorKeyframeTrack(`${name}.position`, times, values));
-    }
-    // Bip01 is the biped root. Its rotation keys turn the whole animal around
-    // the perch, about 110° across the clip. Limb, spine, and head tracks
-    // already carry the motion, so the root stays on its first key.
-    if (quats.length > 1 && name !== "Bip01") {
-      const times = src.rot.map((key) => key.frame / FPS);
-      const values = [];
-      quats.forEach((q) => values.push(q.x, q.y, q.z, q.w));
-      tracks.push(new QuaternionKeyframeTrack(`${name}.quaternion`, times, values));
-    }
-
     node.children.forEach((child) => build(child, object));
   }
 
@@ -522,15 +498,14 @@ export function load3DS(arrayBuffer) {
   const jaw = root.getObjectByName("Bip01 Bott");
   const tongue = jaw ? addTongue(jaw) : null;
 
-  const duration = Math.max(parsed.segment[1], parsed.frameCount) / FPS;
-  const clip = new AnimationClip(parsed.animationName || "MAXSCENE", duration, tracks);
+  // The 3DS keyframes only set the rest pose: each bone's first key. The
+  // actions themselves are posed in actions.js.
+  const { actions, idle } = buildActions(root, bones);
   const meta = {
     sourceFile: "test_lizard_01.3DS",
     staticFile: "test_lizard_01.obj",
-    animationName: clip.name,
     fps: FPS,
-    frameStart: parsed.segment[0],
-    frameEnd: parsed.segment[1] || parsed.frameCount,
+    actions: actions.map(({ name, start, end }) => ({ name, start, end })),
     skinVertices: skin ? skin.geometry.attributes.position.count : 0,
     deformBones: bones.length,
     sourceTexture: "LIZARD_M.JPG",
@@ -538,7 +513,7 @@ export function load3DS(arrayBuffer) {
     normalFile: "LIZARD_M_normal.png",
     roughnessFile: "LIZARD_M_roughness.png",
   };
-  return { object: root, clip, skin, bones, tongue, meta };
+  return { object: root, actions, idle, skin, bones, tongue, meta };
 }
 
 export { FPS };
