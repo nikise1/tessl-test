@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { createFly } from "./fly.js";
-import { FPS, load3DS } from "./load3ds.js";
+import { FPS } from "./actions.js";
+import { load3DS } from "./load3ds.js";
 import { FLICK_HOLD, FLICK_OUT, flickPose } from "./tongue.js";
 
 const canvas = document.querySelector("#view");
@@ -52,12 +53,14 @@ controls.target.set(0, 0, 0);
 
 const clock = new THREE.Clock();
 let mixer = null;
-// Each 3DS action plays on its own: index into actions, seconds into its clip,
+// Each action plays on its own: index into actions, seconds into its clip,
 // and whether Play steps on to the next action or stops after this one.
 let actions = [];
 let current = 0;
 let actionTime = 0;
 let playAll = true;
+// Between actions Play runs the breathing clip for this many seconds more.
+let idle = null;
 let restHold = 0;
 let meta = null;
 let skin = null;
@@ -74,8 +77,6 @@ let skinRoughness = null;
 let tongue = null;
 let fly = null;
 let flickStart = null;
-// Seconds the lizard sits at rest between actions when Play runs through them.
-const REST_HOLD = 0.8;
 // Seconds into the flick when the tongue starts back.
 let flickBack = FLICK_OUT + FLICK_HOLD;
 
@@ -112,8 +113,7 @@ function frameModel() {
 function currentFrame() {
   const entry = actions[current];
   if (!entry) return 0;
-  const local = Math.round(actionTime * FPS) - entry.lead;
-  return entry.start + Math.min(entry.end - entry.start, Math.max(0, local));
+  return entry.start + Math.min(entry.frames, Math.max(0, Math.round(actionTime * FPS)));
 }
 
 function lastFrame() {
@@ -124,6 +124,8 @@ function lastFrame() {
 // every action clip are the rest pose.
 function pose(index, time) {
   if (!mixer || !actions[index]) return;
+  idle?.action.stop();
+  restHold = 0;
   if (index !== current) actions[current].action.stop();
   current = index;
   const { action, clip } = actions[index];
@@ -140,7 +142,7 @@ function setFrame(frame) {
   const clamped = Math.min(lastFrame(), Math.max(0, Math.round(frame)));
   const index = actions.findIndex((entry) => clamped <= entry.end);
   const entry = actions[index];
-  pose(index, (entry.lead + clamped - entry.start) / FPS);
+  pose(index, (clamped - entry.start) / FPS);
   playing = false;
   syncControls();
 }
@@ -193,19 +195,36 @@ function playAction(index) {
   syncControls();
 }
 
+// The lizard breathes at rest between actions: the breathing clip starts and
+// ends at rest, so it joins the actions on either side without a jump.
+function breathe(delta) {
+  restHold -= delta;
+  if (restHold <= 0) {
+    pose((current + 1) % actions.length, 0);
+    return;
+  }
+  idle.action.time = idle.clip.duration - restHold;
+  mixer.update(0);
+}
+
 function advance(delta) {
   if (!playing || !actions.length) return;
   if (restHold > 0) {
-    restHold -= delta;
+    breathe(delta);
     return;
   }
   const time = actionTime + delta;
-  const { duration } = actions[current].clip;
+  const entry = actions[current];
+  const { duration } = entry.clip;
+  if (entry.flick !== null && actionTime < entry.flick && time >= entry.flick) flick();
   if (time < duration) {
     pose(current, time);
   } else if (playAll) {
-    pose((current + 1) % actions.length, 0);
-    restHold = REST_HOLD;
+    pose(current, duration);
+    entry.action.stop();
+    idle.action.reset().play();
+    restHold = idle.clip.duration;
+    mixer.update(0);
   } else {
     pose(current, duration);
     playing = false;
@@ -224,8 +243,8 @@ function setSources(info, textureState = "loading") {
       : textureState === "missing"
         ? `The chameleon texture ${info.textureFile} could not be loaded, so the body uses a flat green.`
         : `The chameleon skin texture ${info.textureFile} is loading.`;
-  const actionList = info.actions.map((entry) => `${entry.name} (frames ${entry.start}–${entry.end})`).join(", ");
-  sourcesBody.textContent = `${info.sourceFile} is on screen: the lizard mesh, the Character Studio biped (${info.deformBones} joints), and one keyframe clip named ${info.animationName}. That clip is separate actions placed end to end: ${actionList}. Each plays on its own at ${info.fps} fps, easing out of the rest pose and back into it. ${info.staticFile} is a static Wavefront skin of the same animal and has no animation, so it is not loaded. three.js TDSLoader does not read 3DS keyframes, so this page parses that chunk itself. The skin was exported without vertex weights; it is bound onto the biped so the clip can deform it. The tongue is not in the 3DS file: it is built in code on a chain of nine extra bones under the lower jaw (Bip01 Bott). Its joints spread apart to grow it and close up to shrink it, and when it flicks they bend in a ripple that runs down to the tip. A fly, also built in code, buzzes at the end of the tongue's reach: flick the tongue to catch and eat it. The tongue shoots out straight, its club closes around the fly, and it ripples back into the mouth with the fly stuck to it. Another fly arrives a moment later. ${textureNote}`;
+  const actionList = info.actions.map((entry) => entry.name).join(", ");
+  sourcesBody.textContent = `${info.sourceFile} is on screen: the lizard mesh and the Character Studio biped (${info.deformBones} joints) in its rest pose. The keyframes in that file lost the motion of the original actions, so the actions are posed in code on the same biped, after the SWF the lizard first appeared in: ${actionList}. Each plays at ${info.fps} fps from the rest pose and back to it, with the hands and feet held where they grip the perch, and the lizard breathes between them. ${info.staticFile} is a static Wavefront skin of the same animal and has no animation, so it is not loaded. three.js TDSLoader does not read 3DS keyframes, so this page parses that chunk itself. The skin was exported without vertex weights; it is bound onto the biped so the actions can deform it. The tongue is not in the 3DS file: it is built in code on a chain of nine extra bones under the lower jaw (Bip01 Bott). Its joints spread apart to grow it and close up to shrink it, and when it flicks they bend in a ripple that runs down to the tip. A fly, also built in code, buzzes at the end of the tongue's reach: flick the tongue to catch and eat it. The tongue shoots out straight, its club closes around the fly, and it ripples back into the mouth with the fly stuck to it. Another fly arrives a moment later. ${textureNote}`;
 }
 
 function paintSkin() {
@@ -317,6 +336,12 @@ function setTongue(value) {
   tongueSlider.value = String(tongue.extension);
 }
 
+function flick() {
+  if (!tongue) return;
+  flickStart = performance.now();
+  flickBack = FLICK_OUT + FLICK_HOLD;
+}
+
 function updateFlick() {
   if (flickStart === null) return;
   const seconds = (performance.now() - flickStart) / 1000;
@@ -367,6 +392,7 @@ async function main() {
     action.clampWhenFinished = true;
     return { ...entry, action };
   });
+  idle = { ...loaded.idle, action: mixer.clipAction(loaded.idle.clip) };
   pose(0, 0);
 
   scrub.max = String(lastFrame());
@@ -435,11 +461,7 @@ bonesButton.addEventListener("click", () => {
   if (skeletonLines) skeletonLines.visible = on;
   updateSkeletonLines();
 });
-flickButton.addEventListener("click", () => {
-  if (!tongue) return;
-  flickStart = performance.now();
-  flickBack = FLICK_OUT + FLICK_HOLD;
-});
+flickButton.addEventListener("click", flick);
 tongueSlider.addEventListener("input", () => {
   flickStart = null;
   tongue?.setWave(0);
